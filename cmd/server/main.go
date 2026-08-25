@@ -1,15 +1,20 @@
 package main
 
 import (
-	"bufio"   // Package untuk membaca data teks dengan mudah
+	"bufio" // Package untuk membaca data teks dengan mudah
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"io"      // Package untuk streaming/copy data
+	"io" // Package untuk streaming/copy data
 	"net"
-	"os"      // Package untuk membuat file di sistem operasi
+	"os" // Package untuk membuat file di sistem operasi
+	"path/filepath"
 	"strconv" // Untuk convert string ke integer
 )
 
+var fileManifest = map[string]bool{}
 func main(){
+	loadExistingFiles()
 	listener, err := net.Listen("tcp", ":3000")
 	if err != nil{
 		fmt.Printf("Gagal melakukan koneksi: %v", err)
@@ -32,6 +37,7 @@ func HandleConnection(conn net.Conn) {
 	fmt.Printf("Client baru terhubung dari: %s\n", conn.RemoteAddr())
 
 	reader := bufio.NewReader(conn)
+	writer := bufio.NewWriter(conn)
 
 	// 1. BACA NAMA FILE (sampai ketemu '\n')
 	fileName, err := readLine(reader)
@@ -54,7 +60,23 @@ func HandleConnection(conn net.Conn) {
 		return
 	}
 
-	fmt.Printf("Menerima file: %s (Ukuran: %d bytes)\n", fileName, fileSize)
+	fileHash, err := readLine(reader)
+	if err != nil {
+		fmt.Printf("Gagal membaca hash file: %v", err)
+		return
+	}
+
+	fmt.Printf("Menerima file: %s (Ukuran: %d bytes, Hash: %s...)\n", fileName, fileSize, fileHash[:8])
+
+	if _, exists := fileManifest[fileHash]; exists{
+		fmt.Println("File sudah ada di server. Menolak pengiriman")
+		fmt.Printf("Isi fileManifest: %v", fileManifest)
+		writer.WriteString("SKIP\n")
+		writer.Flush()
+		return
+	}
+	writer.WriteString("OK\n")
+	writer.Flush()
 
 	// 3. PERSIAPKAN PENYIMPANAN FILE
 	err = os.MkdirAll("./received", os.ModePerm)
@@ -84,7 +106,10 @@ func HandleConnection(conn net.Conn) {
 		return
 	}
 
-	fmt.Printf("File %s berhasil disimpan! (%d bytes)\n", fileName, bytesWritten)
+	if bytesWritten == fileSize{
+		fileManifest[fileHash] = true
+		fmt.Printf("Berhasil menyimpan file %s: (%d bytes)\n", fileName, fileSize)
+	}
 }
 
 // Fungsi bantuan untuk membaca string sampai newline tanpa merusak aliran data
@@ -101,4 +126,33 @@ func readLine(reader *bufio.Reader) (string, error) {
 		line = append(line, b)
 	}
 	return string(line), nil
+}
+
+func calculateFileHash(path string) (string, error){
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil{
+		return "", err
+	}
+
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func loadExistingFiles(){
+	files, err := os.ReadDir("./received")
+	if err != nil {
+		return
+	}
+	for _, file := range files{
+		if !file.IsDir(){
+			hash, _ := calculateFileHash(filepath.Join("./received", file.Name()))
+			fileManifest[hash] = true
+			fmt.Printf("Loaded existing file : %s (Hash: %s...\n)", file, hash[:8])
+		}
+	}
 }
